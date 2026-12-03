@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -22,18 +21,8 @@ import { LowStockAlertsView } from './components/LowStockAlertsView.tsx';
 import { MovementsView } from './components/MovementsView.tsx';
 import { OverviewView } from './components/OverviewView.tsx';
 import { ProductModal } from './components/ProductModal.tsx';
-import { auth } from './firebase.ts';
-import {
-  adjustProductStockInDb,
-  createProductInDb,
-  deleteProductInDb,
-  ensureWorkspaceSeeded,
-  resetCatalogInDb,
-  restockBatchInDb,
-  subscribeInventory,
-  updateProductInDb,
-} from './firebase/inventoryService.ts';
 import type {
+  InventoryPayload,
   MovementType,
   Product,
   ProductCategory,
@@ -74,8 +63,6 @@ export default function App() {
   const [modalBusy, setModalBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [authSession, setAuthSession] = useState<{
     token: string;
     userName: string;
@@ -92,25 +79,14 @@ export default function App() {
 
   const currentUserName = authSession?.userName ?? '';
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (!user) {
-        setAuthSession(null);
-        setProducts([]);
-        setMovements([]);
-      }
-    });
-    return () => unsubscribe();
-  }, []);
-
   const handleSessionExpired = useCallback((notice?: string) => {
     setAuthSession(null);
     setAdminPassword(null);
     setAdminModalTarget(null);
     setSelectedProductId(null);
     setIsCreateModalOpen(false);
+    setProducts([]);
+    setMovements([]);
     setSessionNotice(notice ?? 'Session expirée. Veuillez vous reconnecter.');
   }, []);
 
@@ -128,96 +104,72 @@ export default function App() {
     }, 4000);
   }, []);
 
-  const connectFirestore = useCallback(() => {
-    if (!firebaseUser || !authSession) return () => {};
-    let active = true;
-    let unsubscribe: (() => void) | null = null;
-
-    setLoading(true);
-    setLoadError(null);
-
-    void ensureWorkspaceSeeded(firebaseUser.uid, authSession.userName)
-      .then(() => {
-        if (!active) return;
-        let receivedProducts = false;
-        unsubscribe = subscribeInventory(
-          firebaseUser.uid,
-          (nextProducts) => {
-            if (!active) return;
-            receivedProducts = true;
-            setProducts(nextProducts);
-            setLoading(false);
+  const fetchInventory = useCallback(
+    async (silent = false) => {
+      if (!authSession) return;
+      if (!silent) {
+        setLoading(true);
+        setLoadError(null);
+      }
+      try {
+        const response = await fetch('/api/inventory', {
+          headers: {
+            Authorization: `Bearer ${authSession.token}`,
           },
-          (nextMovements) => {
-            if (!active) return;
-            setMovements(nextMovements);
-            if (receivedProducts) {
-              setLoading(false);
-            }
-          },
-          (err) => {
-            if (!active) return;
-            setLoadError(
-              err.message.includes('Missing or insufficient permissions')
-                ? 'Permissions Firestore refusées pour ce compte.'
-                : 'Impossible de synchroniser les données avec la base.'
-            );
-            setLoading(false);
-          }
-        );
-      })
-      .catch((err) => {
-        if (!active) return;
-        setLoadError(
-          err instanceof Error
-            ? err.message
-            : 'Erreur de connexion à la base de données.'
-        );
-        setLoading(false);
-      });
-
-    return () => {
-      active = false;
-      unsubscribe?.();
-    };
-  }, [firebaseUser, authSession]);
+        });
+        if (response.status === 401) {
+          handleSessionExpired();
+          return;
+        }
+        const body = (await response.json().catch(() => ({}))) as Partial<
+          InventoryPayload & { error?: string }
+        >;
+        if (!response.ok || !Array.isArray(body.products) || !Array.isArray(body.movements)) {
+          throw new Error(body.error ?? 'Impossible de charger l’inventaire.');
+        }
+        setProducts(body.products);
+        setMovements(body.movements);
+        setLoadError(null);
+      } catch (err) {
+        if (!silent) {
+          setLoadError(
+            err instanceof Error ? err.message : 'Erreur de connexion au serveur.'
+          );
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [authSession, handleSessionExpired]
+  );
 
   useEffect(() => {
-    if (firebaseUser && authSession) {
-      return connectFirestore();
+    if (!authSession) return;
+    void fetchInventory(false);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchInventory(true);
+      }
+    }, 15000);
+
+    function onFocus() {
+      void fetchInventory(true);
     }
-    return undefined;
-  }, [firebaseUser, authSession, connectFirestore]);
+
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [authSession, fetchInventory]);
 
   const selectedProduct = useMemo(
     () => products.find((p) => p.id === selectedProductId) ?? null,
     [products, selectedProductId]
   );
-
-  async function verifyAdminAccess(password: string): Promise<boolean> {
-    if (!authSession) return false;
-    const response = await fetch('/api/admin/verify', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authSession.token}`,
-      },
-      body: JSON.stringify({ password }),
-    });
-    if (response.status === 401) {
-      const body = (await response.json().catch(() => ({}))) as { error?: string };
-      const msg = body.error ?? 'Mot de passe administrateur incorrect.';
-      if (msg.toLowerCase().includes('session') || msg.toLowerCase().includes('authentification')) {
-        handleSessionExpired();
-        return false;
-      }
-      throw new Error(msg);
-    }
-    if (!response.ok) {
-      throw new Error('Mot de passe administrateur incorrect.');
-    }
-    return true;
-  }
 
   async function handleAdjustStock(
     productId: string,
@@ -226,21 +178,41 @@ export default function App() {
     type?: MovementType,
     userName?: string
   ) {
-    if (!firebaseUser || !authSession) return;
+    if (!authSession) return;
     const previous = products.find((p) => p.id === productId);
     if (!previous) return;
 
     setBusyProductId(productId);
     try {
-      const nextStock = await adjustProductStockInDb(
-        firebaseUser.uid,
-        previous,
-        delta,
-        reason,
-        type,
-        userName || currentUserName
-      );
+      const response = await fetch(`/api/products/${productId}/adjust`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.token}`,
+        },
+        body: JSON.stringify({
+          delta,
+          reason,
+          type,
+          userName: userName || currentUserName,
+        }),
+      });
+      if (response.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      const body = (await response.json().catch(() => ({}))) as {
+        product?: Product;
+        inventory?: InventoryPayload;
+        error?: string;
+      };
+      if (!response.ok || !body.inventory) {
+        throw new Error(body.error ?? 'Erreur lors de la mise à jour.');
+      }
+      setProducts(body.inventory.products);
+      setMovements(body.inventory.movements);
 
+      const nextStock = body.product?.stock ?? Math.max(0, previous.stock + delta);
       const prevStatus = getStockStatus(previous);
       const nextStatus = getStockStatus({
         stock: nextStock,
@@ -277,19 +249,38 @@ export default function App() {
   }
 
   async function handleRestockAllAlerts(productIds: string[]) {
-    if (!firebaseUser || !authSession || productIds.length === 0) return;
+    if (!authSession || productIds.length === 0) return;
     setIsBatchBusy(true);
     try {
-      const targets = products.filter((p) => productIds.includes(p.id));
-      const updatedCount = await restockBatchInDb(
-        firebaseUser.uid,
-        targets,
-        'Réapprovisionnement groupé au stock cible',
-        currentUserName
-      );
+      const response = await fetch('/api/restock-batch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.token}`,
+        },
+        body: JSON.stringify({
+          productIds,
+          reason: 'Réapprovisionnement groupé au stock cible',
+        }),
+      });
+      if (response.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      const body = (await response.json().catch(() => ({}))) as {
+        updatedCount?: number;
+        inventory?: InventoryPayload;
+        error?: string;
+      };
+      if (!response.ok || !body.inventory) {
+        throw new Error(body.error ?? 'Erreur réseau.');
+      }
+      setProducts(body.inventory.products);
+      setMovements(body.inventory.movements);
+      const count = body.updatedCount ?? 0;
       showToast(
         'info',
-        `${updatedCount} référence${updatedCount > 1 ? 's' : ''} réapprovisionnée${updatedCount > 1 ? 's' : ''}.`
+        `${count} référence${count > 1 ? 's' : ''} réapprovisionnée${count > 1 ? 's' : ''}.`
       );
     } catch (err) {
       showToast(
@@ -306,7 +297,7 @@ export default function App() {
     patch: Partial<Product>,
     passwordOverride?: string
   ) {
-    if (!firebaseUser || !authSession) return false;
+    if (!authSession) return false;
     const target = products.find((p) => p.id === productId);
     if (!target) return false;
 
@@ -322,16 +313,31 @@ export default function App() {
 
     setBusyProductId(productId);
     try {
-      const verified = await verifyAdminAccess(activePassword);
-      if (!verified) return false;
-
-      await updateProductInDb(
-        firebaseUser.uid,
-        target,
-        patch,
-        products,
-        currentUserName
-      );
+      const response = await fetch(`/api/products/${productId}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.token}`,
+          'x-admin-password': activePassword,
+        },
+        body: JSON.stringify({
+          ...patch,
+          userName: currentUserName,
+        }),
+      });
+      if (response.status === 401) {
+        handleSessionExpired();
+        return false;
+      }
+      const body = (await response.json().catch(() => ({}))) as {
+        inventory?: InventoryPayload;
+        error?: string;
+      };
+      if (!response.ok || !body.inventory) {
+        throw new Error(body.error ?? 'Erreur lors de la sauvegarde.');
+      }
+      setProducts(body.inventory.products);
+      setMovements(body.inventory.movements);
       showToast('info', `Produit modifié : ${patch.name?.trim() || target.name}`);
       return true;
     } catch (err) {
@@ -346,18 +352,37 @@ export default function App() {
   }
 
   async function handleCreateProduct(input: ProductInput) {
-    if (!firebaseUser || !authSession) return;
+    if (!authSession) return;
     setModalBusy(true);
     setModalError(null);
     try {
-      const created = await createProductInDb(
-        firebaseUser.uid,
-        input,
-        products,
-        currentUserName
-      );
+      const response = await fetch('/api/products', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.token}`,
+        },
+        body: JSON.stringify({
+          ...input,
+          userName: input.userName || currentUserName,
+        }),
+      });
+      if (response.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      const body = (await response.json().catch(() => ({}))) as {
+        product?: Product;
+        inventory?: InventoryPayload;
+        error?: string;
+      };
+      if (!response.ok || !body.inventory || !body.product) {
+        throw new Error(body.error ?? 'Erreur lors de la création.');
+      }
+      setProducts(body.inventory.products);
+      setMovements(body.inventory.movements);
       setIsCreateModalOpen(false);
-      showToast('info', `Produit ajouté : ${created.name}`);
+      showToast('info', `Produit ajouté : ${body.product.name}`);
     } catch (err) {
       setModalError(
         err instanceof Error ? err.message : 'Erreur lors de la création.'
@@ -368,7 +393,7 @@ export default function App() {
   }
 
   async function handleDeleteProduct(productId: string, passwordOverride?: string) {
-    if (!firebaseUser || !authSession) return;
+    if (!authSession) return;
     const activePassword = passwordOverride ?? adminPassword;
     if (!activePassword) {
       showToast('error', 'Authentification administrateur requise.');
@@ -376,10 +401,26 @@ export default function App() {
     }
     setBusyProductId(productId);
     try {
-      const verified = await verifyAdminAccess(activePassword);
-      if (!verified) return;
-
-      await deleteProductInDb(productId);
+      const response = await fetch(`/api/products/${productId}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${authSession.token}`,
+          'x-admin-password': activePassword,
+        },
+      });
+      if (response.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      const body = (await response.json().catch(() => ({}))) as {
+        inventory?: InventoryPayload;
+        error?: string;
+      };
+      if (!response.ok || !body.inventory) {
+        throw new Error(body.error ?? 'Erreur lors de la suppression.');
+      }
+      setProducts(body.inventory.products);
+      setMovements(body.inventory.movements);
       setSelectedProductId(null);
       setAdminPassword(null);
       showToast('info', 'Produit supprimé du catalogue.');
@@ -402,22 +443,37 @@ export default function App() {
   }
 
   async function handleResetCatalog(password: string) {
-    if (!firebaseUser || !authSession) return;
+    if (!authSession) return;
     try {
-      const verified = await verifyAdminAccess(password);
-      if (!verified) return;
-
-      await resetCatalogInDb(
-        firebaseUser.uid,
-        currentUserName,
-        products,
-        movements
-      );
+      const response = await fetch('/api/reset-catalog', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authSession.token}`,
+          'x-admin-password': password,
+        },
+      });
+      if (response.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      const body = (await response.json().catch(() => ({}))) as Partial<
+        InventoryPayload & { error?: string }
+      >;
+      if (!response.ok || !Array.isArray(body.products) || !Array.isArray(body.movements)) {
+        throw new Error(body.error ?? 'Impossible de réinitialiser le catalogue.');
+      }
+      setProducts(body.products);
+      setMovements(body.movements);
       setSelectedProductId(null);
       setAdminPassword(null);
       showToast('info', 'Catalogue Better Than Beauty réinitialisé.');
-    } catch {
-      showToast('error', 'Impossible de réinitialiser le catalogue.');
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Impossible de réinitialiser le catalogue.'
+      );
     }
   }
 
@@ -514,6 +570,8 @@ export default function App() {
               setAdminModalTarget(null);
               setSelectedProductId(null);
               setIsCreateModalOpen(false);
+              setProducts([]);
+              setMovements([]);
               setSessionNotice(null);
             }}
             aria-label="Se déconnecter"
@@ -549,18 +607,9 @@ export default function App() {
     </div>
   );
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-zinc-50 flex items-center justify-center p-6">
-        <div className="w-8 h-8 rounded-full border-2 border-zinc-300 border-t-zinc-900 animate-spin" />
-      </div>
-    );
-  }
-
-  if (!firebaseUser || !authSession) {
+  if (!authSession) {
     return (
       <LoginView
-        firebaseUser={firebaseUser}
         initialNotice={sessionNotice}
         onLoginSuccess={(session) => {
           setSessionNotice(null);
@@ -658,7 +707,7 @@ export default function App() {
               <p className="text-sm font-medium text-red-700">{loadError}</p>
               <button
                 type="button"
-                onClick={() => connectFirestore()}
+                onClick={() => void fetchInventory(false)}
                 className="mt-4 min-h-[40px] px-4 py-2 rounded-lg bg-zinc-900 text-white text-xs font-medium"
               >
                 Réessayer
