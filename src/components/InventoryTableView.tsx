@@ -1,8 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, Pencil, Search, ShoppingBag, Trash2, User, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  Pencil,
+  RotateCcw,
+  Search,
+  ShoppingBag,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
 import type { Product, ProductCategory } from '../types/inventory.ts';
 import { formatDateTimeFr, getStockStatus } from '../utils/inventoryUtils.ts';
 import { ProductThumbnail } from './ProductThumbnail.tsx';
+
+type StockActionMode = 'sale' | 'return';
 
 interface InventoryTableViewProps {
   products: Product[];
@@ -12,6 +24,7 @@ interface InventoryTableViewProps {
   currentUserName: string;
   onUserNameChange: (name: string) => void;
   onRecordSale: (product: Product, quantity: number, userName: string) => Promise<void>;
+  onRecordReturn: (product: Product, quantity: number, userName: string) => Promise<void>;
   onSelectProduct: (product: Product) => void;
   onDeleteProduct: (product: Product) => void;
   onOpenCreateModal: () => void;
@@ -25,29 +38,31 @@ export function InventoryTableView({
   currentUserName,
   onUserNameChange,
   onRecordSale,
+  onRecordReturn,
   onSelectProduct,
   onDeleteProduct,
   onOpenCreateModal,
 }: InventoryTableViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [saleProduct, setSaleProduct] = useState<Product | null>(null);
-  const [saleQty, setSaleQty] = useState('1');
-  const [saleUser, setSaleUser] = useState(currentUserName);
-  const [saleStep, setSaleStep] = useState<'quantity' | 'confirm'>('quantity');
-  const [saleError, setSaleError] = useState<string | null>(null);
+  const [actionProduct, setActionProduct] = useState<Product | null>(null);
+  const [actionMode, setActionMode] = useState<StockActionMode>('sale');
+  const [actionQty, setActionQty] = useState('1');
+  const [actionUser, setActionUser] = useState(currentUserName);
+  const [actionStep, setActionStep] = useState<'quantity' | 'confirm'>('quantity');
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
-    setSaleUser(currentUserName);
+    setActionUser(currentUserName);
   }, [currentUserName]);
 
   useEffect(() => {
-    if (!saleProduct) return;
+    if (!actionProduct) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setSaleProduct(null);
+      if (e.key === 'Escape') setActionProduct(null);
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [saleProduct]);
+  }, [actionProduct]);
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -63,49 +78,58 @@ export function InventoryTableView({
     });
   }, [products, selectedCategory, searchQuery]);
 
-  function openSalePrompt(product: Product) {
-    setSaleProduct(product);
-    setSaleQty('1');
-    setSaleUser(currentUserName);
-    setSaleStep('quantity');
-    setSaleError(null);
+  function openActionPrompt(product: Product, mode: StockActionMode) {
+    setActionProduct(product);
+    setActionMode(mode);
+    setActionQty('1');
+    setActionUser(currentUserName);
+    setActionStep('quantity');
+    setActionError(null);
   }
 
   function handleQuantitySubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!saleProduct) return;
-    const qty = Math.round(Number(saleQty));
+    if (!actionProduct) return;
+    const qty = Math.round(Number(actionQty));
     if (!Number.isFinite(qty) || qty < 1) {
-      setSaleError('Veuillez entrer une quantité valide (au moins 1).');
+      setActionError('Veuillez entrer une quantité valide (au moins 1).');
       return;
     }
-    if (qty > saleProduct.stock) {
-      setSaleError(
-        `Quantité insuffisante : il reste ${saleProduct.stock} unité${saleProduct.stock > 1 ? 's' : ''} en stock.`
+    if (actionMode === 'sale' && qty > actionProduct.stock) {
+      setActionError(
+        `Quantité insuffisante : il reste ${actionProduct.stock} unité${actionProduct.stock > 1 ? 's' : ''} en stock.`
       );
       return;
     }
-    if (!saleUser.trim()) {
-      setSaleError('Veuillez indiquer le nom d’utilisateur.');
+    if (!actionUser.trim()) {
+      setActionError('Veuillez indiquer le nom d’utilisateur.');
       return;
     }
-    setSaleError(null);
-    setSaleStep('confirm');
+    setActionError(null);
+    setActionStep('confirm');
   }
 
-  async function handleConfirmSale() {
-    if (!saleProduct) return;
-    const qty = Math.round(Number(saleQty));
-    const cleanUser = saleUser.trim() || 'Belhassen';
+  async function handleConfirmAction() {
+    if (!actionProduct) return;
+    const qty = Math.round(Number(actionQty));
+    const cleanUser = actionUser.trim() || currentUserName || 'Utilisateur';
     onUserNameChange(cleanUser);
-    await onRecordSale(saleProduct, qty, cleanUser);
-    setSaleProduct(null);
+    if (actionMode === 'sale') {
+      await onRecordSale(actionProduct, qty, cleanUser);
+    } else {
+      await onRecordReturn(actionProduct, qty, cleanUser);
+    }
+    setActionProduct(null);
   }
 
-  const parsedQty = Math.max(0, Math.round(Number(saleQty) || 0));
-  const projectedStock = saleProduct ? Math.max(0, saleProduct.stock - parsedQty) : 0;
-  const projectedStatus = saleProduct
-    ? getStockStatus({ stock: projectedStock, minStock: saleProduct.minStock })
+  const parsedQty = Math.max(0, Math.round(Number(actionQty) || 0));
+  const projectedStock = actionProduct
+    ? actionMode === 'sale'
+      ? Math.max(0, actionProduct.stock - parsedQty)
+      : actionProduct.stock + parsedQty
+    : 0;
+  const projectedStatus = actionProduct
+    ? getStockStatus({ stock: projectedStock, minStock: actionProduct.minStock })
     : 'ok';
 
   return (
@@ -177,7 +201,7 @@ export function InventoryTableView({
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           {filteredProducts.map((product) => {
             const isOut = product.stock <= 0;
             const isBusy = busyProductId === product.id;
@@ -234,12 +258,12 @@ export function InventoryTableView({
                   </div>
                 </div>
 
-                <div className="px-3.5 pb-3.5 mt-auto pt-2">
+                <div className="px-3 pb-3.5 mt-auto pt-2 flex items-center gap-2">
                   <button
                     type="button"
                     disabled={isOut || isBusy}
-                    onClick={() => openSalePrompt(product)}
-                    className={`w-full min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                    onClick={() => openActionPrompt(product, 'sale')}
+                    className={`flex-1 min-h-[40px] px-2.5 py-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                       isOut
                         ? 'bg-zinc-100 text-zinc-400 cursor-not-allowed'
                         : 'bg-zinc-900 text-white hover:bg-zinc-800'
@@ -248,6 +272,16 @@ export function InventoryTableView({
                     <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
                     <span>{isOut ? 'Rupture' : 'En vente'}</span>
                   </button>
+
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => openActionPrompt(product, 'return')}
+                    className="flex-[1.25] min-h-[40px] px-2.5 py-2 rounded-lg border border-emerald-800/25 bg-emerald-50 text-emerald-900 hover:bg-emerald-100/80 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>Retour en stock</span>
+                  </button>
                 </div>
               </article>
             );
@@ -255,13 +289,17 @@ export function InventoryTableView({
         </div>
       )}
 
-      {saleProduct && (
+      {actionProduct && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/45"
           role="dialog"
           aria-modal="true"
-          aria-label={`Mise en vente — ${saleProduct.name}`}
-          onClick={() => setSaleProduct(null)}
+          aria-label={
+            actionMode === 'sale'
+              ? `Mise en vente — ${actionProduct.name}`
+              : `Retour en stock — ${actionProduct.name}`
+          }
+          onClick={() => setActionProduct(null)}
         >
           <div
             className="w-full max-w-md bg-white border border-zinc-200 rounded-xl overflow-hidden"
@@ -270,23 +308,23 @@ export function InventoryTableView({
             <div className="px-5 py-4 border-b border-zinc-200 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <ProductThumbnail
-                  imageUrl={saleProduct.imageUrl}
-                  name={saleProduct.name}
-                  category={saleProduct.category}
+                  imageUrl={actionProduct.imageUrl}
+                  name={actionProduct.name}
+                  category={actionProduct.category}
                   size="sm"
                 />
                 <div className="min-w-0">
                   <h2 className="text-sm font-semibold text-zinc-900 truncate">
-                    {saleProduct.name}
+                    {actionProduct.name}
                   </h2>
                   <p className="text-xs text-zinc-500 font-mono tabular-nums">
-                    Disponible : {saleProduct.stock} unité{saleProduct.stock > 1 ? 's' : ''}
+                    En stock : {actionProduct.stock} unité{actionProduct.stock > 1 ? 's' : ''}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setSaleProduct(null)}
+                onClick={() => setActionProduct(null)}
                 aria-label="Fermer"
                 className="w-9 h-9 rounded-lg border border-zinc-200 flex items-center justify-center text-zinc-500 hover:text-zinc-900"
               >
@@ -294,37 +332,39 @@ export function InventoryTableView({
               </button>
             </div>
 
-            {saleStep === 'quantity' ? (
+            {actionStep === 'quantity' ? (
               <form onSubmit={handleQuantitySubmit} className="p-5 space-y-4">
-                {saleError && (
+                {actionError && (
                   <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs font-medium text-red-700">
-                    {saleError}
+                    {actionError}
                   </div>
                 )}
 
                 <div>
                   <label
-                    htmlFor="sale-quantity-input"
+                    htmlFor="stock-action-quantity-input"
                     className="block text-sm font-medium text-zinc-900 mb-1.5"
                   >
-                    Combien ?
+                    {actionMode === 'sale'
+                      ? 'Combien en vente ?'
+                      : 'Quantité à retourner en stock'}
                   </label>
                   <input
-                    id="sale-quantity-input"
+                    id="stock-action-quantity-input"
                     type="number"
                     min={1}
-                    max={saleProduct.stock}
+                    max={actionMode === 'sale' ? actionProduct.stock : undefined}
                     autoFocus
                     required
-                    value={saleQty}
-                    onChange={(e) => setSaleQty(e.target.value)}
+                    value={actionQty}
+                    onChange={(e) => setActionQty(e.target.value)}
                     className="w-full min-h-[44px] px-3.5 py-2 text-base font-mono tabular-nums border border-zinc-300 rounded-lg focus:outline-none focus:border-emerald-800"
                   />
                 </div>
 
                 <div>
                   <label
-                    htmlFor="sale-username-input"
+                    htmlFor="stock-action-username-input"
                     className="block text-xs font-medium text-zinc-600 mb-1.5"
                   >
                     Nom d’utilisateur
@@ -335,11 +375,11 @@ export function InventoryTableView({
                       aria-hidden="true"
                     />
                     <input
-                      id="sale-username-input"
+                      id="stock-action-username-input"
                       type="text"
                       required
-                      value={saleUser}
-                      onChange={(e) => setSaleUser(e.target.value)}
+                      value={actionUser}
+                      onChange={(e) => setActionUser(e.target.value)}
                       placeholder="Votre nom"
                       className="w-full min-h-[40px] pl-9 pr-3 py-2 text-sm border border-zinc-200 rounded-lg focus:outline-none focus:border-emerald-800"
                     />
@@ -349,7 +389,7 @@ export function InventoryTableView({
                 <div className="pt-3 border-t border-zinc-200 flex items-center justify-end gap-2.5">
                   <button
                     type="button"
-                    onClick={() => setSaleProduct(null)}
+                    onClick={() => setActionProduct(null)}
                     className="min-h-[40px] px-4 py-2 rounded-lg border border-zinc-200 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
                   >
                     Annuler
@@ -364,16 +404,39 @@ export function InventoryTableView({
               </form>
             ) : (
               <div className="p-5 space-y-4">
-                <div className="p-4 rounded-xl border border-amber-200 bg-amber-50 space-y-2">
-                  <div className="flex items-center gap-2 text-amber-900 font-semibold text-sm">
-                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                    <span>Confirmer la mise à jour du stock ?</span>
+                <div
+                  className={`p-4 rounded-xl border space-y-2 ${
+                    actionMode === 'sale'
+                      ? 'border-amber-200 bg-amber-50'
+                      : 'border-emerald-200 bg-emerald-50'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center gap-2 font-semibold text-sm ${
+                      actionMode === 'sale' ? 'text-amber-900' : 'text-emerald-950'
+                    }`}
+                  >
+                    {actionMode === 'sale' ? (
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                    ) : (
+                      <RotateCcw className="w-4 h-4 text-emerald-700 shrink-0" />
+                    )}
+                    <span>
+                      {actionMode === 'sale'
+                        ? 'Confirmer la mise à jour du stock ?'
+                        : 'Confirmer le retour en stock ?'}
+                    </span>
                   </div>
-                  <p className="text-xs text-amber-900/90">
-                    Vous allez retirer{' '}
+                  <p
+                    className={`text-xs ${
+                      actionMode === 'sale' ? 'text-amber-900/90' : 'text-emerald-900'
+                    }`}
+                  >
+                    {actionMode === 'sale' ? 'Vous allez retirer ' : 'Vous allez ajouter '}
                     <strong className="font-mono tabular-nums">{parsedQty}</strong>{' '}
-                    unité{parsedQty > 1 ? 's' : ''} de{' '}
-                    <strong>{saleProduct.name}</strong>.
+                    unité{parsedQty > 1 ? 's' : ''}{' '}
+                    {actionMode === 'sale' ? 'de ' : 'à '}
+                    <strong>{actionProduct.name}</strong>.
                   </p>
                 </div>
 
@@ -381,12 +444,12 @@ export function InventoryTableView({
                   <div className="px-3.5 py-2.5 flex items-center justify-between">
                     <span className="text-zinc-500">Stock mis à jour</span>
                     <span className="font-mono tabular-nums font-semibold text-zinc-900">
-                      {saleProduct.stock} → {projectedStock}
+                      {actionProduct.stock} → {projectedStock}
                     </span>
                   </div>
                   <div className="px-3.5 py-2.5 flex items-center justify-between">
                     <span className="text-zinc-500">Utilisateur</span>
-                    <span className="font-medium text-zinc-900">{saleUser.trim()}</span>
+                    <span className="font-medium text-zinc-900">{actionUser.trim()}</span>
                   </div>
                   <div className="px-3.5 py-2.5 flex items-center justify-between">
                     <span className="text-zinc-500">Date & heure</span>
@@ -396,26 +459,26 @@ export function InventoryTableView({
                   </div>
                 </div>
 
-                {projectedStatus !== 'ok' && (
+                {actionMode === 'sale' && projectedStatus !== 'ok' && (
                   <p className="text-xs font-medium text-amber-800">
                     {projectedStatus === 'out'
                       ? 'Attention : cette vente mettra ce produit en rupture de stock.'
-                      : `Attention : le stock passera sous le seuil d’alerte (${saleProduct.minStock}).`}
+                      : `Attention : le stock passera sous le seuil d’alerte (${actionProduct.minStock}).`}
                   </p>
                 )}
 
                 <div className="pt-2 border-t border-zinc-200 flex items-center justify-end gap-2.5">
                   <button
                     type="button"
-                    onClick={() => setSaleStep('quantity')}
+                    onClick={() => setActionStep('quantity')}
                     className="min-h-[40px] px-4 py-2 rounded-lg border border-zinc-200 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
                   >
                     Modifier
                   </button>
                   <button
                     type="button"
-                    disabled={busyProductId === saleProduct.id}
-                    onClick={() => void handleConfirmSale()}
+                    disabled={busyProductId === actionProduct.id}
+                    onClick={() => void handleConfirmAction()}
                     className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-emerald-900 text-white text-xs font-medium hover:bg-emerald-950 disabled:opacity-50"
                   >
                     <Check className="w-3.5 h-3.5" />

@@ -619,17 +619,19 @@ export default function App() {
               <span>Exporter CSV</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setModalError(null);
-                setIsCreateModalOpen(true);
-              }}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Nouveau produit</span>
-            </button>
+            {activeTab !== 'overview' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setModalError(null);
+                  setIsCreateModalOpen(true);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Nouveau produit</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -692,6 +694,19 @@ export default function App() {
                     showToast(
                       'info',
                       `Stock mis à jour par ${userName} (${product.name} : -${quantity})`
+                    );
+                  }}
+                  onRecordReturn={async (product, quantity, userName) => {
+                    await handleAdjustStock(
+                      product.id,
+                      quantity,
+                      `Retour en stock (${quantity} u.)`,
+                      'in',
+                      userName
+                    );
+                    showToast(
+                      'info',
+                      `Retour en stock par ${userName} (${product.name} : +${quantity})`
                     );
                   }}
                   onSelectProduct={requestAdminEdit}
