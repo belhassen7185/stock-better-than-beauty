@@ -16,10 +16,10 @@ const LOCAL_DATA_DIR = path.resolve(process.cwd(), 'data');
 const LOCAL_DATA_FILE = path.join(LOCAL_DATA_DIR, 'inventory.json');
 const VERCEL_DATA_FILE = path.join('/tmp', 'btb-inventory.json');
 
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'Better2027';
-const APP_ACCESS_LOGIN = process.env.APP_ACCESS_LOGIN || 'BETTER';
+const ADMIN_PASSWORD = (process.env.BTB_ADMIN_PASSWORD || '').trim() || 'Better2027';
+const APP_ACCESS_LOGIN = (process.env.BTB_ACCESS_LOGIN || '').trim() || 'BETTER';
 const SESSION_SECRET =
-  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 interface SessionClaims {

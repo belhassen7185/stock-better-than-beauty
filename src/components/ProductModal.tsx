@@ -19,20 +19,33 @@ function resizeImageToDataUrl(file: File): Promise<string> {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxSide = 600;
-        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Impossible de traiter l’image.'));
-          return;
+        const encode = (maxSide: number, quality: number): string => {
+          const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+          const width = Math.max(1, Math.round(img.width * scale));
+          const height = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            throw new Error('Impossible de traiter l’image.');
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          return canvas.toDataURL('image/jpeg', quality);
+        };
+
+        try {
+          let result = encode(600, 0.85);
+          if (result.length > 185_000) {
+            result = encode(480, 0.72);
+          }
+          if (result.length > 185_000) {
+            result = encode(360, 0.6);
+          }
+          resolve(result);
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error('Impossible de traiter l’image.'));
         }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.85));
       };
       img.onerror = () => reject(new Error('Format d’image non reconnu.'));
       img.src = typeof reader.result === 'string' ? reader.result : '';

@@ -1,0 +1,270 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Cosmetic product SKU tracked in Better Than Beauty inventory.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique product document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sku": {
+          "type": "string",
+          "description": "Unique product SKU code.",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[A-Z0-9\\-_]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the product.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "description": "Product category.",
+          "enum": ["Cheveux", "Visage", "Solaires", "Corps & Hygiène"],
+          "maxLength": 40
+        },
+        "format": {
+          "type": "string",
+          "description": "Package size or format label.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "priceDt": {
+          "type": "number",
+          "description": "Unit price in Tunisian Dinars (DT)."
+        },
+        "stock": {
+          "type": "integer",
+          "description": "Current available stock units."
+        },
+        "minStock": {
+          "type": "integer",
+          "description": "Low-stock alert threshold."
+        },
+        "targetStock": {
+          "type": "integer",
+          "description": "Recommended target stock level."
+        },
+        "supplier": {
+          "type": "string",
+          "description": "Supplier name.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "batchCode": {
+          "type": "string",
+          "description": "Manufacturing batch code.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "warehouseZone": {
+          "type": "string",
+          "description": "Warehouse shelf or zone label.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Product image URL or bounded data URI (empty string when none).",
+          "maxLength": 200000
+        },
+        "productUrl": {
+          "type": "string",
+          "description": "Storefront product URL.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "lastUpdatedBy": {
+          "type": "string",
+          "description": "Name of the user who last modified the product.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when product was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "sku",
+        "name",
+        "category",
+        "format",
+        "priceDt",
+        "stock",
+        "minStock",
+        "targetStock",
+        "supplier",
+        "batchCode",
+        "warehouseZone",
+        "imageUrl",
+        "productUrl",
+        "lastUpdatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable stock movement audit entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique movement document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productId": {
+          "type": "string",
+          "description": "Referenced product document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productName": {
+          "type": "string",
+          "description": "Product name snapshot at movement time.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "sku": {
+          "type": "string",
+          "description": "Product SKU snapshot at movement time.",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[A-Z0-9\\-_]+$"
+        },
+        "type": {
+          "type": "string",
+          "description": "Movement direction or adjustment.",
+          "enum": ["in", "out", "adjustment"],
+          "maxLength": 20
+        },
+        "delta": {
+          "type": "integer",
+          "description": "Signed quantity change."
+        },
+        "previousStock": {
+          "type": "integer",
+          "description": "Stock quantity before the movement."
+        },
+        "newStock": {
+          "type": "integer",
+          "description": "Stock quantity after the movement."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Human-readable movement reason.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "userName": {
+          "type": "string",
+          "description": "Operator name entered in the UI.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when movement occurred."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "productId",
+        "productName",
+        "sku",
+        "type",
+        "delta",
+        "previousStock",
+        "newStock",
+        "reason",
+        "userName",
+        "createdAt"
+      ]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Tracks initial catalog seeding state per user workspace without PII.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Operator display name.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "seeded": {
+          "type": "boolean",
+          "description": "Whether the initial Better Than Beauty catalog has been seeded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when workspace was initialized."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last workspace update."
+        }
+      },
+      "required": ["ownerId", "displayName", "seeded", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Inventory product records scoped by ownerId."
+    },
+    "/movements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Immutable stock movement audit log scoped by ownerId."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Workspace initialization state keyed by user UID."
+    }
+  }
+}
