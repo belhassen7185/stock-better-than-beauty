@@ -60,23 +60,44 @@ export class SupabaseStoreError extends Error {
   }
 }
 
+function cleanEnvValue(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function normalizeSupabaseUrl(raw: string | undefined): string {
+  const cleaned = cleanEnvValue(raw);
+  if (!cleaned) return '';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Fall through to return cleaned string so validation error surfaces clearly
+  }
+  return cleaned.replace(/\/+$/, '');
+}
+
 export function isSupabaseConfigured(): boolean {
-  const url = (process.env.SUPABASE_URL || '').trim();
-  const key = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_KEY ||
-    ''
-  ).trim();
+  const url = normalizeSupabaseUrl(process.env.SUPABASE_URL);
+  const key = cleanEnvValue(
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY
+  );
   return Boolean(url && key);
 }
 
 function getClient(): SupabaseClient {
-  const url = (process.env.SUPABASE_URL || '').trim();
-  const key = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_KEY ||
-    ''
-  ).trim();
+  const url = normalizeSupabaseUrl(process.env.SUPABASE_URL);
+  const key = cleanEnvValue(
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY
+  );
 
   if (!url || !key) {
     throw new SupabaseStoreError(
