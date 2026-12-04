@@ -13,46 +13,74 @@ interface ProductModalProps {
   onDelete?: (productId: string) => Promise<void>;
 }
 
-function resizeImageToDataUrl(file: File): Promise<string> {
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Format d’image non reconnu.'));
+    img.src = src;
+  });
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const encode = (maxSide: number, quality: number): string => {
-          const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-          const width = Math.max(1, Math.round(img.width * scale));
-          const height = Math.max(1, Math.round(img.height * scale));
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            throw new Error('Impossible de traiter l’image.');
-          }
-          ctx.drawImage(img, 0, 0, width, height);
-          return canvas.toDataURL('image/jpeg', quality);
-        };
-
-        try {
-          let result = encode(600, 0.85);
-          if (result.length > 185_000) {
-            result = encode(480, 0.72);
-          }
-          if (result.length > 185_000) {
-            result = encode(360, 0.6);
-          }
-          resolve(result);
-        } catch (err) {
-          reject(err instanceof Error ? err : new Error('Impossible de traiter l’image.'));
-        }
-      };
-      img.onerror = () => reject(new Error('Format d’image non reconnu.'));
-      img.src = typeof reader.result === 'string' ? reader.result : '';
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Impossible de lire le fichier.'));
+      }
     };
     reader.onerror = () => reject(new Error('Impossible de lire le fichier.'));
     reader.readAsDataURL(file);
   });
+}
+
+async function resizeImageToDataUrl(file: File): Promise<string> {
+  let objectUrl: string | null = null;
+  let img: HTMLImageElement;
+
+  try {
+    objectUrl = URL.createObjectURL(file);
+    img = await loadImageElement(objectUrl);
+  } catch {
+    const dataUrl = await readFileAsDataUrl(file);
+    img = await loadImageElement(dataUrl);
+  } finally {
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  const encode = (maxSide: number, quality: number): string => {
+    const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Impossible de traiter l’image.');
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL('image/jpeg', quality);
+  };
+
+  let result = encode(600, 0.85);
+  if (result.length > 185_000) {
+    result = encode(480, 0.72);
+  }
+  if (result.length > 185_000) {
+    result = encode(360, 0.6);
+  }
+  if (result.length > 185_000) {
+    result = encode(280, 0.52);
+  }
+  return result;
 }
 
 export function ProductModal({
@@ -70,12 +98,24 @@ export function ProductModal({
   const [stock, setStock] = useState('10');
   const [minStock, setMinStock] = useState('5');
   const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [isImageProcessing, setIsImageProcessing] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastInitKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      lastInitKeyRef.current = null;
+      return;
+    }
+
+    const sessionKey = initialProduct ? `edit:${initialProduct.id}` : 'create';
+    if (lastInitKeyRef.current === sessionKey) {
+      return;
+    }
+    lastInitKeyRef.current = sessionKey;
+
     if (initialProduct) {
       setName(initialProduct.name);
       setStock(String(initialProduct.stock));
@@ -87,6 +127,7 @@ export function ProductModal({
       setMinStock('5');
       setImageUrl(null);
     }
+    setIsImageProcessing(false);
     setLocalError(null);
     setConfirmDelete(false);
   }, [isOpen, initialProduct]);
@@ -104,8 +145,13 @@ export function ProductModal({
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
     if (!file) return;
+
     setLocalError(null);
+    setIsImageProcessing(true);
     try {
       const dataUrl = await resizeImageToDataUrl(file);
       setImageUrl(dataUrl);
@@ -113,11 +159,14 @@ export function ProductModal({
       setLocalError(
         err instanceof Error ? err.message : 'Erreur lors du chargement de l’image.'
       );
+    } finally {
+      setIsImageProcessing(false);
     }
   }
 
   async function handleFormSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (isImageProcessing) return;
     if (!name.trim()) {
       setLocalError('Veuillez saisir le nom du produit.');
       return;
@@ -187,19 +236,21 @@ export function ProductModal({
                 <div className="absolute bottom-3 right-3 flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={isImageProcessing}
                     onClick={() => fileInputRef.current?.click()}
-                    className="min-h-[36px] px-3 rounded-lg bg-white/95 border border-zinc-200 text-xs font-medium text-zinc-800 hover:bg-white shadow-xs"
+                    className="min-h-[36px] px-3 rounded-lg bg-white/95 border border-zinc-200 text-xs font-medium text-zinc-800 hover:bg-white shadow-xs disabled:opacity-50"
                   >
-                    Changer
+                    {isImageProcessing ? 'Chargement...' : 'Changer'}
                   </button>
                   <button
                     type="button"
+                    disabled={isImageProcessing}
                     onClick={() => {
                       setImageUrl(null);
                       if (fileInputRef.current) fileInputRef.current.value = '';
                     }}
                     aria-label="Supprimer l’image"
-                    className="w-9 h-9 rounded-lg bg-white/95 border border-zinc-200 flex items-center justify-center text-red-600 hover:bg-white shadow-xs"
+                    className="w-9 h-9 rounded-lg bg-white/95 border border-zinc-200 flex items-center justify-center text-red-600 hover:bg-white shadow-xs disabled:opacity-50"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -208,12 +259,15 @@ export function ProductModal({
             ) : (
               <button
                 type="button"
+                disabled={isImageProcessing}
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full py-8 px-4 rounded-xl border border-dashed border-zinc-300 bg-zinc-50 hover:bg-zinc-100/80 hover:border-zinc-400 transition-colors flex flex-col items-center justify-center gap-2 text-zinc-600"
+                className="w-full py-8 px-4 rounded-xl border border-dashed border-zinc-300 bg-zinc-50 hover:bg-zinc-100/80 hover:border-zinc-400 transition-colors flex flex-col items-center justify-center gap-2 text-zinc-600 disabled:opacity-60"
               >
                 <ImagePlus className="w-7 h-7 text-zinc-400" strokeWidth={1.5} />
                 <span className="text-xs font-medium text-zinc-800">
-                  Choisir une image produit
+                  {isImageProcessing
+                    ? 'Traitement de l’image...'
+                    : 'Choisir une image produit'}
                 </span>
                 <span className="text-xs text-zinc-400">
                   PNG, JPG ou WEBP depuis votre appareil
@@ -320,14 +374,16 @@ export function ProductModal({
               </button>
               <button
                 type="submit"
-                disabled={isBusy}
+                disabled={isBusy || isImageProcessing}
                 className="min-h-[40px] px-4 py-2 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-50"
               >
-                {isBusy
-                  ? 'Enregistrement...'
-                  : isEditing
-                    ? 'Enregistrer'
-                    : 'Ajouter le produit'}
+                {isImageProcessing
+                  ? 'Chargement image...'
+                  : isBusy
+                    ? 'Enregistrement...'
+                    : isEditing
+                      ? 'Enregistrer'
+                      : 'Ajouter le produit'}
               </button>
             </div>
           </div>

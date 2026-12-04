@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -145,18 +145,24 @@ export default function App() {
     [authSession, handleSessionExpired]
   );
 
+  const isModalOpenRef = useRef(false);
+  isModalOpenRef.current =
+    isCreateModalOpen || selectedProductId !== null || adminModalTarget !== null;
+
   useEffect(() => {
     if (!authSession) return;
     void fetchInventory(false);
 
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && !isModalOpenRef.current) {
         void fetchInventory(true);
       }
     }, 15000);
 
     function onFocus() {
-      void fetchInventory(true);
+      if (!isModalOpenRef.current) {
+        void fetchInventory(true);
+      }
     }
 
     window.addEventListener('focus', onFocus);

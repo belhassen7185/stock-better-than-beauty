@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Droplets, Flower2, Sun, Leaf } from 'lucide-react';
 import type { ProductCategory } from '../types/inventory.ts';
 
@@ -42,6 +42,10 @@ export function ProductThumbnail({
   size = 'sm',
 }: ProductThumbnailProps) {
   const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+  }, [imageUrl]);
 
   const dimensions =
     size === 'full'
