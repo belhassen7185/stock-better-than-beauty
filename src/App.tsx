@@ -113,6 +113,7 @@ export default function App() {
       }
       try {
         const response = await fetch('/api/inventory', {
+          cache: 'no-store',
           headers: {
             Authorization: `Bearer ${authSession.token}`,
           },

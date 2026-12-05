@@ -30,7 +30,13 @@ const VERCEL_DATA_FILE = path.join('/tmp', 'btb-inventory.json');
 const ADMIN_PASSWORD = (process.env.BTB_ADMIN_PASSWORD || '').trim() || 'Better2027';
 const APP_ACCESS_LOGIN = (process.env.BTB_ACCESS_LOGIN || '').trim() || 'BETTER';
 const SESSION_SECRET =
-  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+  (process.env.SESSION_SECRET || '').trim() ||
+  crypto
+    .createHash('sha256')
+    .update(
+      `${(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()}|${ADMIN_PASSWORD}|${APP_ACCESS_LOGIN}|btb-session`
+    )
+    .digest('hex');
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 interface SessionClaims {
@@ -223,7 +229,14 @@ function toPositiveNumber(value: unknown, fallback: number): number {
 
 export function createApiApp(): express.Express {
   const app = express();
+  app.set('etag', false);
   app.use(express.json({ limit: '5mb' }));
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    next();
+  });
 
   app.post('/api/auth/login', (req, res) => {
     const body = req.body as { login?: unknown; userName?: unknown };
