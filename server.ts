@@ -22,6 +22,10 @@ async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
+    if (!hasBuiltDist) {
+      const { build } = await import('vite');
+      await build();
+    }
     app.use('/api', (_req, res) => {
       res.status(404).json({ error: 'Route API introuvable.' });
     });
