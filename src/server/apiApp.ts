@@ -23,7 +23,9 @@ import {
 } from './supabaseStore.ts';
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
-const LOCAL_DATA_DIR = path.resolve(process.cwd(), 'data');
+const LOCAL_DATA_DIR = (process.env.DATA_DIR || '').trim()
+  ? path.resolve(process.env.DATA_DIR!.trim())
+  : path.resolve(process.cwd(), 'data');
 const LOCAL_DATA_FILE = path.join(LOCAL_DATA_DIR, 'inventory.json');
 const VERCEL_DATA_FILE = path.join('/tmp', 'btb-inventory.json');
 
