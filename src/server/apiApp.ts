@@ -5,6 +5,7 @@ import {
   adjustStockInDb,
   createProductInDb,
   deleteProductInDb,
+  getStorageMode,
   readInventoryFromDb,
   resetCatalogInDb,
   restockBatchInDb,
@@ -124,6 +125,10 @@ export function createApiApp(): express.Express {
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
     next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, storage: getStorageMode(), node: process.version });
   });
 
   app.post('/api/auth/login', (req, res) => {

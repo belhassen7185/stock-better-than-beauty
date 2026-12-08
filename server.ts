@@ -4,15 +4,14 @@ import fs from 'fs';
 import path from 'path';
 import { createApiApp } from './src/server/apiApp.ts';
 
-const PORT = Number(process.env.PORT) || 3000;
-
 async function startServer(): Promise<void> {
   const app = createApiApp();
   const distDir = path.resolve(process.cwd(), 'dist');
   const hasBuiltDist = fs.existsSync(path.join(distDir, 'index.html'));
-  const isProd =
-    process.env.NODE_ENV === 'production' ||
-    (process.env.npm_lifecycle_event === 'start' && hasBuiltDist);
+  const isDevMode =
+    process.env.NODE_ENV === 'development' ||
+    process.env.npm_lifecycle_event === 'dev';
+  const isProd = !isDevMode && (process.env.NODE_ENV === 'production' || hasBuiltDist);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -35,9 +34,19 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Better Than Beauty Stock Server running on http://localhost:${PORT}`);
-  });
+  const rawPort = (process.env.PORT || '').trim();
+  const numericPort = /^\d+$/.test(rawPort) ? Number(rawPort) : null;
+
+  if (!rawPort || (numericPort !== null && numericPort > 0)) {
+    const port = numericPort && numericPort > 0 ? numericPort : 3000;
+    app.listen(port, '0.0.0.0', () => {
+      console.log(`Better Than Beauty Stock Server running on http://localhost:${port}`);
+    });
+  } else {
+    app.listen(rawPort, () => {
+      console.log(`Better Than Beauty Stock Server listening on ${rawPort}`);
+    });
+  }
 }
 
 startServer().catch((err) => {

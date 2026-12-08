@@ -1,6 +1,7 @@
 import fs from 'fs';
+import { createRequire } from 'node:module';
+import os from 'os';
 import path from 'path';
-import { DatabaseSync } from 'node:sqlite';
 import { SEED_MOVEMENTS, SEED_PRODUCTS } from '../data/seedCatalog.ts';
 import type {
   InventoryPayload,
@@ -9,6 +10,9 @@ import type {
   ProductCategory,
   StockMovement,
 } from '../types/inventory.ts';
+
+type DatabaseSyncInstance = import('node:sqlite').DatabaseSync;
+type DatabaseSyncConstructor = typeof import('node:sqlite').DatabaseSync;
 
 interface ProductRow {
   id: string;
@@ -51,9 +55,21 @@ const VALID_CATEGORIES: ProductCategory[] = [
 ];
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
+const require = createRequire(import.meta.url);
 
-let cachedDb: DatabaseSync | null = null;
+let DatabaseSyncCtor: DatabaseSyncConstructor | null = null;
+try {
+  const sqliteMod = require('node:sqlite') as { DatabaseSync?: DatabaseSyncConstructor };
+  if (typeof sqliteMod?.DatabaseSync === 'function') {
+    DatabaseSyncCtor = sqliteMod.DatabaseSync;
+  }
+} catch {
+  DatabaseSyncCtor = null;
+}
+
+let cachedDb: DatabaseSyncInstance | null = null;
 let cachedDbPath = '';
+let sqliteUnavailable = DatabaseSyncCtor === null;
 
 export class StoreError extends Error {
   statusCode: number;
@@ -64,14 +80,38 @@ export class StoreError extends Error {
   }
 }
 
-function getDataDir(): string {
+function resolveWritableDataDir(): string {
   if (IS_VERCEL) return '/tmp';
+
+  const candidates: string[] = [];
   const custom = (process.env.DATA_DIR || '').trim();
-  return custom ? path.resolve(custom) : path.resolve(process.cwd(), 'data');
+  if (custom) {
+    candidates.push(path.resolve(custom));
+  }
+  candidates.push(path.resolve(process.cwd(), 'data'));
+  candidates.push(path.join(os.tmpdir(), 'btb-stock-data'));
+
+  for (const dir of candidates) {
+    try {
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.accessSync(dir, fs.constants.W_OK | fs.constants.R_OK);
+      return dir;
+    } catch {
+      // Try next writable directory candidate
+    }
+  }
+
+  return os.tmpdir();
 }
 
 function getDbPath(): string {
-  return path.join(getDataDir(), IS_VERCEL ? 'btb-inventory.db' : 'inventory.db');
+  return path.join(resolveWritableDataDir(), IS_VERCEL ? 'btb-inventory.db' : 'inventory.db');
+}
+
+function getJsonPath(): string {
+  return path.join(resolveWritableDataDir(), IS_VERCEL ? 'btb-inventory.json' : 'inventory.json');
 }
 
 function sanitizeCategory(value: unknown): ProductCategory {
@@ -135,7 +175,55 @@ function mapRowToMovement(row: MovementRow): StockMovement {
   };
 }
 
-function insertProductStmt(db: DatabaseSync) {
+function loadLegacyJsonIfPresent(customPath?: string): InventoryPayload | null {
+  const legacyPath = customPath || getJsonPath();
+  try {
+    if (!fs.existsSync(legacyPath)) return null;
+    const raw = fs.readFileSync(legacyPath, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<InventoryPayload>;
+    if (!Array.isArray(parsed.products) || !Array.isArray(parsed.movements)) {
+      return null;
+    }
+    if (parsed.products.length === 0) return null;
+    return {
+      products: parsed.products,
+      movements: parsed.movements.slice(0, 250),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readJsonStore(): InventoryPayload {
+  const jsonPath = getJsonPath();
+  const existing = loadLegacyJsonIfPresent(jsonPath);
+  if (existing) {
+    return existing;
+  }
+  const seeded: InventoryPayload = {
+    products: SEED_PRODUCTS.map((p) => ({ ...p })),
+    movements: SEED_MOVEMENTS.map((m) => ({ ...m })),
+  };
+  writeJsonStore(seeded);
+  return seeded;
+}
+
+function writeJsonStore(payload: InventoryPayload): void {
+  const jsonPath = getJsonPath();
+  const dir = path.dirname(jsonPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const normalized: InventoryPayload = {
+    products: payload.products,
+    movements: payload.movements.slice(0, 250),
+  };
+  const tmpPath = `${jsonPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(normalized, null, 2), 'utf-8');
+  fs.renameSync(tmpPath, jsonPath);
+}
+
+function insertProductStmt(db: DatabaseSyncInstance) {
   return db.prepare(`
     INSERT OR REPLACE INTO products (
       id, sku, name, category, format, price_dt, stock, min_stock, target_stock,
@@ -144,7 +232,7 @@ function insertProductStmt(db: DatabaseSync) {
   `);
 }
 
-function insertMovementStmt(db: DatabaseSync) {
+function insertMovementStmt(db: DatabaseSyncInstance) {
   return db.prepare(`
     INSERT OR REPLACE INTO movements (
       id, product_id, product_name, sku, type, delta, previous_stock, new_stock,
@@ -153,7 +241,7 @@ function insertMovementStmt(db: DatabaseSync) {
   `);
 }
 
-function seedRows(db: DatabaseSync, products: Product[], movements: StockMovement[]): void {
+function seedRows(db: DatabaseSyncInstance, products: Product[], movements: StockMovement[]): void {
   const prodStmt = insertProductStmt(db);
   const movStmt = insertMovementStmt(db);
 
@@ -202,98 +290,102 @@ function seedRows(db: DatabaseSync, products: Product[], movements: StockMovemen
   }
 }
 
-function loadLegacyJsonIfPresent(): InventoryPayload | null {
-  const legacyPath = path.join(getDataDir(), 'inventory.json');
-  try {
-    if (!fs.existsSync(legacyPath)) return null;
-    const raw = fs.readFileSync(legacyPath, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<InventoryPayload>;
-    if (!Array.isArray(parsed.products) || !Array.isArray(parsed.movements)) {
-      return null;
-    }
-    if (parsed.products.length === 0) return null;
-    return {
-      products: parsed.products,
-      movements: parsed.movements,
-    };
-  } catch {
+function getDb(): DatabaseSyncInstance | null {
+  if (sqliteUnavailable || !DatabaseSyncCtor) {
     return null;
   }
-}
 
-function getDb(): DatabaseSync {
   const dbPath = getDbPath();
   if (cachedDb && cachedDbPath === dbPath) {
     return cachedDb;
   }
 
-  const dir = path.dirname(dbPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-
-  const db = new DatabaseSync(dbPath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
-
-    CREATE TABLE IF NOT EXISTS products (
-      id TEXT PRIMARY KEY,
-      sku TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL,
-      category TEXT NOT NULL,
-      format TEXT NOT NULL DEFAULT 'Format standard',
-      price_dt REAL NOT NULL DEFAULT 0,
-      stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
-      min_stock INTEGER NOT NULL DEFAULT 8 CHECK (min_stock >= 0),
-      target_stock INTEGER NOT NULL DEFAULT 25 CHECK (target_stock >= 0),
-      supplier TEXT NOT NULL DEFAULT 'Labo Botanique Tunis',
-      batch_code TEXT NOT NULL DEFAULT 'LOT-2612',
-      warehouse_zone TEXT NOT NULL DEFAULT 'Zone A · L’Aouina',
-      image_url TEXT,
-      product_url TEXT NOT NULL DEFAULT 'https://better-than-beauty.com/tous-nos-produits/',
-      updated_at TEXT NOT NULL,
-      last_updated_by TEXT
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_products_updated_at ON products (updated_at DESC);
-
-    CREATE TABLE IF NOT EXISTS movements (
-      id TEXT PRIMARY KEY,
-      product_id TEXT NOT NULL,
-      product_name TEXT NOT NULL,
-      sku TEXT NOT NULL,
-      type TEXT NOT NULL CHECK (type IN ('in', 'out', 'adjustment')),
-      delta INTEGER NOT NULL,
-      previous_stock INTEGER NOT NULL CHECK (previous_stock >= 0),
-      new_stock INTEGER NOT NULL CHECK (new_stock >= 0),
-      reason TEXT NOT NULL,
-      user_name TEXT,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_movements_created_at ON movements (created_at DESC);
-  `);
-
-  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM products').get() as
-    | { cnt: number }
-    | undefined;
-  if (!countRow || Number(countRow.cnt) === 0) {
-    const legacy = loadLegacyJsonIfPresent();
-    if (legacy) {
-      seedRows(db, legacy.products, legacy.movements);
-    } else {
-      seedRows(db, SEED_PRODUCTS, SEED_MOVEMENTS);
+  try {
+    const dir = path.dirname(dbPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
     }
-  }
 
-  cachedDb = db;
-  cachedDbPath = dbPath;
-  return db;
+    const db = new DatabaseSyncCtor(dbPath);
+    try {
+      db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+    } catch {
+      db.exec('PRAGMA journal_mode = DELETE;');
+    }
+
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS products (
+        id TEXT PRIMARY KEY,
+        sku TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        format TEXT NOT NULL DEFAULT 'Format standard',
+        price_dt REAL NOT NULL DEFAULT 0,
+        stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
+        min_stock INTEGER NOT NULL DEFAULT 8 CHECK (min_stock >= 0),
+        target_stock INTEGER NOT NULL DEFAULT 25 CHECK (target_stock >= 0),
+        supplier TEXT NOT NULL DEFAULT 'Labo Botanique Tunis',
+        batch_code TEXT NOT NULL DEFAULT 'LOT-2612',
+        warehouse_zone TEXT NOT NULL DEFAULT 'Zone A · L’Aouina',
+        image_url TEXT,
+        product_url TEXT NOT NULL DEFAULT 'https://better-than-beauty.com/tous-nos-produits/',
+        updated_at TEXT NOT NULL,
+        last_updated_by TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_products_updated_at ON products (updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS movements (
+        id TEXT PRIMARY KEY,
+        product_id TEXT NOT NULL,
+        product_name TEXT NOT NULL,
+        sku TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('in', 'out', 'adjustment')),
+        delta INTEGER NOT NULL,
+        previous_stock INTEGER NOT NULL CHECK (previous_stock >= 0),
+        new_stock INTEGER NOT NULL CHECK (new_stock >= 0),
+        reason TEXT NOT NULL,
+        user_name TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_movements_created_at ON movements (created_at DESC);
+    `);
+
+    const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM products').get() as
+      | { cnt: number }
+      | undefined;
+    if (!countRow || Number(countRow.cnt) === 0) {
+      const legacy = loadLegacyJsonIfPresent();
+      if (legacy) {
+        seedRows(db, legacy.products, legacy.movements);
+      } else {
+        seedRows(db, SEED_PRODUCTS, SEED_MOVEMENTS);
+      }
+    }
+
+    cachedDb = db;
+    cachedDbPath = dbPath;
+    return db;
+  } catch (err) {
+    console.warn('SQLite unavailable, falling back to JSON file store:', err);
+    sqliteUnavailable = true;
+    cachedDb = null;
+    cachedDbPath = '';
+    return null;
+  }
+}
+
+export function getStorageMode(): 'sqlite' | 'json' {
+  return getDb() ? 'sqlite' : 'json';
 }
 
 export function readInventoryFromDb(): InventoryPayload {
   const db = getDb();
+  if (!db) {
+    return readJsonStore();
+  }
+
   const productRows = db
     .prepare('SELECT * FROM products ORDER BY updated_at DESC')
     .all() as unknown as ProductRow[];
@@ -311,15 +403,17 @@ export function createProductInDb(
   body: Record<string, unknown>,
   operatorName: string
 ): { product: Product; inventory: InventoryPayload } {
-  const db = getDb();
   const name = typeof body.name === 'string' ? body.name.trim() : '';
   if (!name) {
     throw new StoreError('Le nom du produit est obligatoire.', 400);
   }
 
-  const existingSkus = (
-    db.prepare('SELECT sku FROM products').all() as unknown as Array<{ sku: string }>
-  ).map((r) => r.sku.toLowerCase());
+  const db = getDb();
+  const existingSkus = db
+    ? (db.prepare('SELECT sku FROM products').all() as unknown as Array<{ sku: string }>).map((r) =>
+        r.sku.toLowerCase()
+      )
+    : readJsonStore().products.map((p) => p.sku.toLowerCase());
 
   let sku = typeof body.sku === 'string' ? body.sku.trim().toUpperCase() : '';
   if (!sku) {
@@ -376,6 +470,31 @@ export function createProductInDb(
     lastUpdatedBy: userName,
   };
 
+  if (!db) {
+    const store = readJsonStore();
+    store.products = [newProduct, ...store.products];
+    if (initialStock > 0) {
+      store.movements = [
+        {
+          id: `mov-${Date.now().toString(36)}`,
+          productId: newProduct.id,
+          productName: newProduct.name,
+          sku: newProduct.sku,
+          type: 'in' as MovementType,
+          delta: initialStock,
+          previousStock: 0,
+          newStock: initialStock,
+          reason: 'Création produit · Stock initial',
+          userName,
+          createdAt: now,
+        },
+        ...store.movements,
+      ].slice(0, 250);
+    }
+    writeJsonStore(store);
+    return { product: newProduct, inventory: store };
+  }
+
   db.exec('BEGIN IMMEDIATE');
   try {
     insertProductStmt(db).run(
@@ -422,31 +541,20 @@ export function createProductInDb(
   return { product: newProduct, inventory: readInventoryFromDb() };
 }
 
-export function updateProductInDb(
-  id: string,
+function buildUpdatedProduct(
+  existing: Product,
   body: Record<string, unknown>,
-  operatorName: string
-): { product: Product; inventory: InventoryPayload } {
-  const db = getDb();
-  const existingRow = db
-    .prepare('SELECT * FROM products WHERE id = ?')
-    .get(id) as unknown as ProductRow | undefined;
-
-  if (!existingRow) {
-    throw new StoreError('Produit introuvable.', 404);
-  }
-
-  const existing = mapRowToProduct(existingRow);
+  operatorName: string,
+  otherSkus: string[]
+): Product {
   const nextSku =
     typeof body.sku === 'string' && body.sku.trim() ? body.sku.trim().toUpperCase() : existing.sku;
 
-  if (nextSku.toLowerCase() !== existing.sku.toLowerCase()) {
-    const others = db
-      .prepare('SELECT sku FROM products WHERE id != ?')
-      .all(id) as unknown as Array<{ sku: string }>;
-    if (others.some((r) => r.sku.toLowerCase() === nextSku.toLowerCase())) {
-      throw new StoreError(`La référence SKU ${nextSku} est déjà utilisée.`, 409);
-    }
+  if (
+    nextSku.toLowerCase() !== existing.sku.toLowerCase() &&
+    otherSkus.some((s) => s.toLowerCase() === nextSku.toLowerCase())
+  ) {
+    throw new StoreError(`La référence SKU ${nextSku} est déjà utilisée.`, 409);
   }
 
   const nextMinStock =
@@ -465,7 +573,7 @@ export function updateProductInDb(
       ? body.userName.trim()
       : operatorName || 'Admin';
 
-  const updated: Product = {
+  return {
     ...existing,
     sku: nextSku,
     name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : existing.name,
@@ -504,6 +612,60 @@ export function updateProductInDb(
     updatedAt: now,
     lastUpdatedBy: userName,
   };
+}
+
+export function updateProductInDb(
+  id: string,
+  body: Record<string, unknown>,
+  operatorName: string
+): { product: Product; inventory: InventoryPayload } {
+  const db = getDb();
+
+  if (!db) {
+    const store = readJsonStore();
+    const index = store.products.findIndex((p) => p.id === id);
+    if (index === -1) {
+      throw new StoreError('Produit introuvable.', 404);
+    }
+    const existing = store.products[index];
+    const otherSkus = store.products.filter((p) => p.id !== id).map((p) => p.sku);
+    const updated = buildUpdatedProduct(existing, body, operatorName, otherSkus);
+    store.products[index] = updated;
+    if (updated.stock !== existing.stock) {
+      store.movements = [
+        {
+          id: `mov-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          productId: updated.id,
+          productName: updated.name,
+          sku: updated.sku,
+          type: 'adjustment' as MovementType,
+          delta: updated.stock - existing.stock,
+          previousStock: existing.stock,
+          newStock: updated.stock,
+          reason: 'Modification admin du stock',
+          userName: updated.lastUpdatedBy,
+          createdAt: updated.updatedAt,
+        },
+        ...store.movements,
+      ].slice(0, 250);
+    }
+    writeJsonStore(store);
+    return { product: updated, inventory: store };
+  }
+
+  const existingRow = db
+    .prepare('SELECT * FROM products WHERE id = ?')
+    .get(id) as unknown as ProductRow | undefined;
+
+  if (!existingRow) {
+    throw new StoreError('Produit introuvable.', 404);
+  }
+
+  const existing = mapRowToProduct(existingRow);
+  const others = (
+    db.prepare('SELECT sku FROM products WHERE id != ?').all(id) as unknown as Array<{ sku: string }>
+  ).map((r) => r.sku);
+  const updated = buildUpdatedProduct(existing, body, operatorName, others);
 
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -533,19 +695,19 @@ export function updateProductInDb(
       id
     );
 
-    if (nextStock !== existing.stock) {
+    if (updated.stock !== existing.stock) {
       insertMovementStmt(db).run(
         `mov-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
         updated.id,
         updated.name,
         updated.sku,
         'adjustment',
-        nextStock - existing.stock,
+        updated.stock - existing.stock,
         existing.stock,
-        nextStock,
+        updated.stock,
         'Modification admin du stock',
-        userName,
-        now
+        updated.lastUpdatedBy ?? null,
+        updated.updatedAt
       );
     }
 
@@ -568,6 +730,72 @@ export function adjustStockInDb(
   inventory: InventoryPayload;
 } {
   const db = getDb();
+
+  if (!db) {
+    const store = readJsonStore();
+    const index = store.products.findIndex((p) => p.id === id);
+    if (index === -1) {
+      throw new StoreError('Produit introuvable.', 404);
+    }
+    const product = store.products[index];
+    const previousStock = product.stock;
+    let newStock = previousStock;
+
+    if (typeof body.setStock === 'number' && Number.isFinite(body.setStock)) {
+      newStock = Math.max(0, Math.round(body.setStock));
+    } else if (typeof body.delta === 'number' && Number.isFinite(body.delta)) {
+      newStock = Math.max(0, previousStock + Math.round(body.delta));
+    } else {
+      throw new StoreError('Variation de stock invalide.', 400);
+    }
+
+    const delta = newStock - previousStock;
+    if (delta === 0) {
+      return { product, inventory: store };
+    }
+
+    const now = new Date().toISOString();
+    const userName =
+      typeof body.userName === 'string' && body.userName.trim()
+        ? body.userName.trim()
+        : operatorName || 'Utilisateur';
+
+    const updatedProduct: Product = {
+      ...product,
+      stock: newStock,
+      updatedAt: now,
+      lastUpdatedBy: userName,
+    };
+
+    let movementType: MovementType = delta > 0 ? 'in' : 'out';
+    if (body.type === 'adjustment') {
+      movementType = 'adjustment';
+    }
+    const defaultReason =
+      delta > 0 ? 'Entrée de stock manuelle' : 'En vente · Sortie de stock';
+    const reason =
+      typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : defaultReason;
+
+    const movement: StockMovement = {
+      id: `mov-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      productId: updatedProduct.id,
+      productName: updatedProduct.name,
+      sku: updatedProduct.sku,
+      type: movementType,
+      delta,
+      previousStock,
+      newStock,
+      reason,
+      userName,
+      createdAt: now,
+    };
+
+    store.products[index] = updatedProduct;
+    store.movements = [movement, ...store.movements].slice(0, 250);
+    writeJsonStore(store);
+    return { product: updatedProduct, movement, inventory: store };
+  }
+
   const existingRow = db
     .prepare('SELECT * FROM products WHERE id = ?')
     .get(id) as unknown as ProductRow | undefined;
@@ -664,13 +892,50 @@ export function restockBatchInDb(
   operatorName: string
 ): { updatedCount: number; inventory: InventoryPayload } {
   const db = getDb();
-  const products = (
-    db.prepare('SELECT * FROM products').all() as unknown as ProductRow[]
-  ).map(mapRowToProduct);
-
   const now = new Date().toISOString();
   const userName = operatorName || 'Utilisateur';
   let updatedCount = 0;
+
+  if (!db) {
+    const store = readJsonStore();
+    const newMovements: StockMovement[] = [];
+    store.products = store.products.map((product) => {
+      const shouldRestock =
+        productIds.length > 0 ? productIds.includes(product.id) : product.stock <= product.minStock;
+      if (!shouldRestock || product.stock >= product.targetStock) return product;
+      const previousStock = product.stock;
+      const newStock = product.targetStock;
+      updatedCount += 1;
+      newMovements.push({
+        id: `mov-${Date.now().toString(36)}-${updatedCount}`,
+        productId: product.id,
+        productName: product.name,
+        sku: product.sku,
+        type: 'in',
+        delta: newStock - previousStock,
+        previousStock,
+        newStock,
+        reason,
+        userName,
+        createdAt: now,
+      });
+      return {
+        ...product,
+        stock: newStock,
+        updatedAt: now,
+        lastUpdatedBy: userName,
+      };
+    });
+    if (updatedCount > 0) {
+      store.movements = [...newMovements, ...store.movements].slice(0, 250);
+      writeJsonStore(store);
+    }
+    return { updatedCount, inventory: store };
+  }
+
+  const products = (
+    db.prepare('SELECT * FROM products').all() as unknown as ProductRow[]
+  ).map(mapRowToProduct);
 
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -716,6 +981,17 @@ export function restockBatchInDb(
 
 export function deleteProductInDb(id: string): { inventory: InventoryPayload } {
   const db = getDb();
+  if (!db) {
+    const store = readJsonStore();
+    const exists = store.products.some((p) => p.id === id);
+    if (!exists) {
+      throw new StoreError('Produit introuvable.', 404);
+    }
+    store.products = store.products.filter((p) => p.id !== id);
+    writeJsonStore(store);
+    return { inventory: store };
+  }
+
   const existing = db.prepare('SELECT id FROM products WHERE id = ?').get(id);
   if (!existing) {
     throw new StoreError('Produit introuvable.', 404);
@@ -726,6 +1002,15 @@ export function deleteProductInDb(id: string): { inventory: InventoryPayload } {
 
 export function resetCatalogInDb(): InventoryPayload {
   const db = getDb();
+  if (!db) {
+    const seeded: InventoryPayload = {
+      products: SEED_PRODUCTS.map((p) => ({ ...p })),
+      movements: SEED_MOVEMENTS.map((m) => ({ ...m })),
+    };
+    writeJsonStore(seeded);
+    return seeded;
+  }
+
   db.exec('DELETE FROM movements; DELETE FROM products;');
   seedRows(db, SEED_PRODUCTS, SEED_MOVEMENTS);
   return readInventoryFromDb();
