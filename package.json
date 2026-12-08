@@ -2,15 +2,15 @@
   "name": "react-example",
   "private": true,
   "version": "0.0.0",
-  "type": "module",
   "main": "server.js",
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=22.0.0"
   },
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.js",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=server.js",
+    "postinstall": "node -e \"if(!require('fs').existsSync('dist/index.html'))require('child_process').execSync('npm run build',{stdio:'inherit'})\"",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"

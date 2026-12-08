@@ -55,17 +55,24 @@ const VALID_CATEGORIES: ProductCategory[] = [
 ];
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
-const require = createRequire(import.meta.url);
 
-let DatabaseSyncCtor: DatabaseSyncConstructor | null = null;
-try {
-  const sqliteMod = require('node:sqlite') as { DatabaseSync?: DatabaseSyncConstructor };
-  if (typeof sqliteMod?.DatabaseSync === 'function') {
-    DatabaseSyncCtor = sqliteMod.DatabaseSync;
+function loadNodeSqlite(): DatabaseSyncConstructor | null {
+  try {
+    const req =
+      typeof require === 'function'
+        ? require
+        : typeof import.meta?.url === 'string' && import.meta.url
+          ? createRequire(import.meta.url)
+          : null;
+    if (!req) return null;
+    const sqliteMod = req('node:sqlite') as { DatabaseSync?: DatabaseSyncConstructor };
+    return typeof sqliteMod?.DatabaseSync === 'function' ? sqliteMod.DatabaseSync : null;
+  } catch {
+    return null;
   }
-} catch {
-  DatabaseSyncCtor = null;
 }
+
+const DatabaseSyncCtor: DatabaseSyncConstructor | null = loadNodeSqlite();
 
 let cachedDb: DatabaseSyncInstance | null = null;
 let cachedDbPath = '';
